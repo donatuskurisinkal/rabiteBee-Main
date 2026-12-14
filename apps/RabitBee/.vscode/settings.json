@@ -1,0 +1,5 @@
+{
+    "github.copilot.chat.agent.autoFix": true,
+    "git.verboseCommit": true,
+    "chat.extensionUnification.enabled": true
+}
