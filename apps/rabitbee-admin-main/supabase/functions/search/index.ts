@@ -66,7 +66,7 @@ Deno.serve(async (req) => {
       `)
       .eq('restaurants.tenant_id', tenantId)
       .eq('available', true)
-      .or(`name.ilike.${searchPattern},subtitle.ilike.${searchPattern},product_tags.cs.{${keyword}}`)
+      .or(`name.ilike.${searchPattern},subtitle.ilike.${searchPattern}`)
       .order('name', { ascending: true })
       .limit(limit);
 

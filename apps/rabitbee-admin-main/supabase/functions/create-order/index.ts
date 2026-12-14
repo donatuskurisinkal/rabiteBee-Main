@@ -20,6 +20,9 @@ interface CreateOrderRequest {
   user_latitude: number;
   user_longitude: number;
   delivery_tip?: number;
+  delivery_charge?: number;
+  gst_amount?: number;
+  platform_fee?: number;
   promo_code_id?: string;
   note_for_delivery?: string;
   payment_mode: 'cash' | 'card' | 'upi';
@@ -84,18 +87,17 @@ Deno.serve(async (req) => {
     const tenantId = req.headers.get('x-tenant-id');
 
     // Calculate total amount
-    let totalAmount = 0;
+    let subtotal = 0;
     for (const item of requestData.items) {
-      totalAmount += item.price * item.quantity;
+      subtotal += item.price * item.quantity;
     }
 
-    // Add delivery tip if provided
-    if (requestData.delivery_tip) {
-      totalAmount += requestData.delivery_tip;
-    }
+    const deliveryCharge = requestData.delivery_charge || 0;
+    const deliveryTip = requestData.delivery_tip || 0;
+    const platformFee = requestData.platform_fee || 10;
+    const gstAmount = requestData.gst_amount || Math.round(subtotal * 0.05);
 
     let discount = 0;
-    let finalAmount = totalAmount;
 
     // Apply promo code if provided
     if (requestData.promo_code_id) {
@@ -107,19 +109,15 @@ Deno.serve(async (req) => {
         .single();
 
       if (!promoError && promoCode) {
-        // Check if promo code is valid
         const now = new Date();
         const startDate = new Date(promoCode.start_date);
         const endDate = new Date(promoCode.end_date);
 
         if (now >= startDate && now <= endDate) {
-          // Check usage limit
           if (!promoCode.usage_limit || promoCode.used_count < promoCode.usage_limit) {
-            // Check minimum order amount
-            if (totalAmount >= (promoCode.min_order_amount || 0)) {
-              // Calculate discount
+            if (subtotal >= (promoCode.min_order_amount || 0)) {
               if (promoCode.discount_type === 'percentage') {
-                discount = (totalAmount * promoCode.discount_value) / 100;
+                discount = (subtotal * promoCode.discount_value) / 100;
                 if (promoCode.max_discount) {
                   discount = Math.min(discount, promoCode.max_discount);
                 }
@@ -127,9 +125,6 @@ Deno.serve(async (req) => {
                 discount = promoCode.discount_value;
               }
 
-              finalAmount = totalAmount - discount;
-
-              // Update promo code usage count
               await supabase
                 .from('promo_codes')
                 .update({ used_count: promoCode.used_count + 1 })
@@ -140,16 +135,21 @@ Deno.serve(async (req) => {
       }
     }
 
+    discount = Math.min(discount, subtotal);
+    const finalAmount = Math.max(subtotal - discount, 0) + gstAmount + deliveryCharge + platformFee + deliveryTip;
+
     // Create the order with lowercase order_type
     const orderData = {
       user_id: user.id,
-      order_type: requestData.order_type, // This will be 'food' or 'grocery'
+      order_type: requestData.order_type,
       user_address: requestData.user_address,
       user_latitude: requestData.user_latitude,
       user_longitude: requestData.user_longitude,
-      total_amount: totalAmount,
+      total_amount: subtotal,
+      final_amount: finalAmount,
+      delivery_charge: deliveryCharge,
       discount: discount,
-      delivery_tip: requestData.delivery_tip || 0,
+      delivery_tip: deliveryTip,
       promo_code_id: requestData.promo_code_id,
       note_for_delivery: requestData.note_for_delivery,
       payment_mode: requestData.payment_mode,
@@ -178,16 +178,21 @@ Deno.serve(async (req) => {
 
     // Create order items based on order type
     if (requestData.order_type === 'food') {
-      // Create order food items
-      const foodItems = requestData.items.map(item => ({
-        order_id: order.id,
-        menu_item_id: item.menu_item_id,
-        restaurant_id: item.restaurant_id,
-        quantity: item.quantity,
-        price: item.price,
-        notes: item.notes,
-        addons: item.addons || [],
-      }));
+      const foodItems = requestData.items.map(item => {
+        const itemObj: any = {
+          order_id: order.id,
+          menu_item_id: item.menu_item_id,
+          quantity: item.quantity,
+          price: item.price,
+          notes: item.notes,
+          addons: item.addons || [],
+        };
+        // Only include restaurant_id if it's a valid non-empty string
+        if (item.restaurant_id && item.restaurant_id.trim().length > 0) {
+          itemObj.restaurant_id = item.restaurant_id;
+        }
+        return itemObj;
+      });
 
       const { error: foodItemsError } = await supabase
         .from('order_food_items')
